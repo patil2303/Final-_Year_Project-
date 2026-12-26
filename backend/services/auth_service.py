@@ -599,23 +599,31 @@ def register_join_request(
             </p>
         </div>
         """
-        _dispatch_email_background(
+        smtp_res = send_smtp_email(
             subject=f"[Portal Join Request] {applicant_name} ({clean_email}) requested {req_role.upper()} role",
             recipient_email=ADMIN_EMAIL,
             html_body=html_body
         )
+    else:
+        smtp_res = {"sent": False, "error": None}
 
     user_clean = _sanitize_user(doc)
+    email_sent = bool(smtp_res.get("sent"))
+    smtp_err = smtp_res.get("error")
     result = {
         "status": final_status,
         "admin_email": ADMIN_EMAIL,
-        "email_notification_sent": True,
-        "smtp_error": None,
+        "email_notification_sent": email_sent,
+        "smtp_error": smtp_err,
         "user": user_clean,
         "message": (
             "Admin account active!"
             if is_admin_email
-            else f"Join request for {req_role.upper()} role submitted! Notification sent to Admin ({ADMIN_EMAIL})."
+            else (
+                f"Join request for {req_role.upper()} role submitted! Notification sent to Admin ({ADMIN_EMAIL})."
+                if email_sent
+                else f"Join request submitted, but email notification could not be sent: {smtp_err}"
+            )
         )
     }
     if is_admin_email:
@@ -935,7 +943,7 @@ def update_user_access(
             </p>
         </div>
         """
-        _dispatch_email_background(
+        smtp_res = send_smtp_email(
             subject=f"Access Approved: {new_role.upper()} Role Granted — Academic Exam & Marksheet Portal",
             recipient_email=clean_target,
             html_body=html_body
@@ -949,17 +957,27 @@ def update_user_access(
             <p>If you believe this was a mistake, please contact the Administrator at <a href="mailto:{ADMIN_EMAIL}">{ADMIN_EMAIL}</a>.</p>
         </div>
         """
-        _dispatch_email_background(
+        smtp_res = send_smtp_email(
             subject="Portal Join Request Update — Academic Exam & Marksheet Portal",
             recipient_email=clean_target,
             html_body=html_body
         )
 
+    email_sent = bool(smtp_res.get("sent"))
+    smtp_err = smtp_res.get("error")
     return {
         "status": "success",
-        "email_sent": True,
-        "smtp_error": None,
-        "message": f"User {clean_target} updated ({new_status.upper()} as {new_role.upper()}) & notification email dispatched!",
+        "email_sent": email_sent,
+        "smtp_error": smtp_err,
+        "message": (
+            f"User {clean_target} updated ({new_status.upper()} as {new_role.upper()}) & notification email sent!"
+            if email_sent
+            else (
+                f"User {clean_target} updated ({new_status.upper()} as {new_role.upper()}), but email failed: {smtp_err}"
+                if smtp_err
+                else f"User {clean_target} updated ({new_status.upper()} as {new_role.upper()})."
+            )
+        ),
         "user": _sanitize_user(updated_doc)
     }
 
@@ -1058,17 +1076,23 @@ def admin_create_user(
         </p>
     </div>
     """
-    _dispatch_email_background(
+    smtp_res = send_smtp_email(
         subject=f"Your {clean_role.upper()} Account & Initial Password — Academic Exam & Marksheet Portal",
         recipient_email=clean_email,
         html_body=html_body
     )
+    email_sent = bool(smtp_res.get("sent"))
+    smtp_err = smtp_res.get("error")
 
     return {
         "status": "success",
-        "email_sent": True,
-        "smtp_error": None,
-        "message": f"Created and pre-approved {clean_role.upper()} account for {clean_email} & welcome email dispatched!",
+        "email_sent": email_sent,
+        "smtp_error": smtp_err,
+        "message": (
+            f"Created and pre-approved {clean_role.upper()} account for {clean_email} & welcome email sent!"
+            if email_sent
+            else f"Account created for {clean_email}, but welcome email failed: {smtp_err}"
+        ),
         "user": _sanitize_user(user_doc)
     }
 
