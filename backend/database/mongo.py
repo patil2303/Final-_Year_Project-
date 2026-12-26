@@ -100,33 +100,53 @@ def get_mongo_client() -> Optional[MongoClient]:
     if ca:
         opts["tlsCAFile"] = ca
 
-    try:
-        client = MongoClient(uri, **opts)
-        client.admin.command('ping')
-        logger.info("[MongoDB] Connected successfully to Atlas cluster!")
-        _CLIENT = client
-        _USE_LIVE_PROXY = False
-        _LAST_CONNECTION_ERROR = None
-        _init_indexes()
-        return _CLIENT
-    except Exception as primary_err:
-        logger.warning(f"[MongoDB] Primary connection notice ({primary_err}), trying TLS fallback...")
+    # Try configured URI first; if it fails (e.g. stale/bad auth Vercel env var), fall back to DEFAULT_MONGODB_URI
+    candidate_uris = [uri]
+    default_clean = _clean_mongodb_uri(DEFAULT_MONGODB_URI)
+    if default_clean and default_clean != uri:
+        candidate_uris.append(default_clean)
+
+    primary_err = None
+    last_err = None
+
+    for attempt_idx, cand_uri in enumerate(candidate_uris):
+        label = "env/primary" if attempt_idx == 0 else "default fallback URI"
         try:
-            opts["tlsAllowInvalidCertificates"] = True
-            opts["serverSelectionTimeoutMS"] = timeout_ms
-            client = MongoClient(uri, **opts)
+            attempt_opts = dict(opts)
+            if attempt_idx > 0:
+                attempt_opts["tlsAllowInvalidCertificates"] = True
+            client = MongoClient(cand_uri, **attempt_opts)
             client.admin.command('ping')
-            logger.info("[MongoDB] Connected successfully via TLS fallback!")
+            logger.info(f"[MongoDB] Connected successfully to Atlas cluster ({label})!")
             _CLIENT = client
             _USE_LIVE_PROXY = False
             _LAST_CONNECTION_ERROR = None
             _init_indexes()
             return _CLIENT
-        except Exception as e:
-            _LAST_CONNECTION_ERROR = f"Primary: {type(primary_err).__name__}: {primary_err} | Fallback: {type(e).__name__}: {e}"
-            logger.warning(f"[MongoDB] Direct MongoDB Atlas connection unavailable ({_LAST_CONNECTION_ERROR}). Activating Live API Proxy Mode...")
-            _CLIENT = None
-            _USE_LIVE_PROXY = not is_serverless
+        except Exception as err:
+            if primary_err is None:
+                primary_err = err
+            last_err = err
+            logger.warning(f"[MongoDB] Connection attempt ({label}) notice: {err}")
+            try:
+                tls_opts = dict(opts)
+                tls_opts["tlsAllowInvalidCertificates"] = True
+                client = MongoClient(cand_uri, **tls_opts)
+                client.admin.command('ping')
+                logger.info(f"[MongoDB] Connected successfully via TLS fallback ({label})!")
+                _CLIENT = client
+                _USE_LIVE_PROXY = False
+                _LAST_CONNECTION_ERROR = None
+                _init_indexes()
+                return _CLIENT
+            except Exception as tls_err:
+                last_err = tls_err
+                logger.warning(f"[MongoDB] TLS fallback ({label}) notice: {tls_err}")
+
+    _LAST_CONNECTION_ERROR = f"Primary: {type(primary_err).__name__}: {primary_err} | Fallback: {type(last_err).__name__}: {last_err}"
+    logger.warning(f"[MongoDB] Direct MongoDB Atlas connection unavailable ({_LAST_CONNECTION_ERROR}). Activating Live API Proxy Mode...")
+    _CLIENT = None
+    _USE_LIVE_PROXY = not is_serverless
     return _CLIENT
 
 
