@@ -913,6 +913,41 @@ document.addEventListener('DOMContentLoaded', () => {
     // 4. Extraction & AI Recognition Action
     // ------------------------------------------------------------------
     let lastExtractedMetadata = null;
+    let lastIntegrityReport = null;
+
+    function renderIntegrityBanner(integrity) {
+        const banner = document.getElementById('integrityBanner');
+        if (!banner) return;
+        if (!integrity) {
+            banner.style.display = 'none';
+            return;
+        }
+
+        const score = Number(integrity.risk_score || 0);
+        const status = integrity.status || 'verified';
+        const reasons = Array.isArray(integrity.reasons) ? integrity.reasons : [];
+
+        let bg = '#ECFDF5', border = '#86EFAC', color = '#166534', icon = 'fa-shield-check';
+        let title = `Integrity Verified — Low Risk (${score}/100)`;
+
+        if (status === 'high_risk') {
+            bg = '#FEF2F2'; border = '#FCA5A5'; color = '#991B1B'; icon = 'fa-triangle-exclamation';
+            title = `Tamper Alert — High Risk (${score}/100)`;
+        } else if (status === 'needs_review') {
+            bg = '#FFFBEB'; border = '#FCD34D'; color = '#92400E'; icon = 'fa-circle-exclamation';
+            title = `Manual Review Recommended (${score}/100)`;
+        }
+
+        const reasonsHtml = reasons.length > 0
+            ? `<ul style="margin: 0.45rem 0 0 1.2rem; padding: 0; font-size: 0.84rem; line-height: 1.45;">${reasons.map(r => `<li>${String(r).replace(/</g, '&lt;').replace(/>/g, '&gt;')}</li>`).join('')}</ul>`
+            : `<div style="margin-top: 0.25rem; font-size: 0.84rem; opacity: 0.9;">No metadata anomalies, compression inconsistencies, or arithmetic mismatches detected.</div>`;
+
+        banner.style.background = bg;
+        banner.style.borderColor = border;
+        banner.style.color = color;
+        banner.innerHTML = `<div style="display:flex; align-items:center; gap:0.5rem; font-weight:700;"><i class="fa-solid ${icon}"></i><span>${title}</span></div>${reasonsHtml}`;
+        banner.style.display = 'block';
+    }
 
     btnConvert.addEventListener('click', async () => {
         if (!currentUploadedData) {
@@ -927,7 +962,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
         const payload = {
             file_b64_list: currentUploadedData.pages_b64 || [currentUploadedData.image_b64],
-            engine: 'hybrid'
+            engine: 'hybrid',
+            file_forensics: currentUploadedData.file_forensics || null
         };
 
         try {
@@ -946,6 +982,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 // Update Student & Document Metadata Banner dynamically (editable inputs)
                 lastExtractedMetadata = data.metadata || (sections.length > 0 ? sections[0].metadata : null);
                 renderStudentMetadata(lastExtractedMetadata);
+
+                // Display Tamper / Integrity Risk Banner
+                lastIntegrityReport = data.integrity || null;
+                renderIntegrityBanner(lastIntegrityReport);
 
                 const benchmarkCard = document.getElementById('benchmarkCard');
                 if (data.comparative_benchmark && benchmarkCard) {
@@ -1094,7 +1134,8 @@ document.addEventListener('DOMContentLoaded', () => {
                     classroom_id: classroomId,
                     student_metadata: currentMeta,
                     marks_data: questionMarks,
-                    raw_image_b64: currentUploadedData ? currentUploadedData.image_b64 : null
+                    raw_image_b64: currentUploadedData ? currentUploadedData.image_b64 : null,
+                    integrity: lastIntegrityReport
                 })
             });
 
@@ -1320,8 +1361,24 @@ document.addEventListener('DOMContentLoaded', () => {
             const cleanTot = parseScoreValue(s.total_marks, marks);
             const displayTotal = !isNaN(cleanTot) ? cleanTot : (s.total_marks || '-');
 
+            const iStatus = s.integrity_status || 'verified';
+            const iScore = s.integrity_score != null ? Number(s.integrity_score) : 0;
+            const iReasons = Array.isArray(s.integrity_reasons) ? s.integrity_reasons.join(' | ').replace(/"/g, '&quot;') : '';
+            let badgeStyle = '';
+            let badgeIcon = 'fa-check';
+            let badgeText = s.status || 'Verified';
+            if (iStatus === 'high_risk') {
+                badgeStyle = 'background:#FEE2E2; color:#991B1B; border:1px solid #FCA5A5;';
+                badgeIcon = 'fa-triangle-exclamation';
+                badgeText = `Flagged (${iScore})`;
+            } else if (iStatus === 'needs_review') {
+                badgeStyle = 'background:#FEF3C7; color:#92400E; border:1px solid #FCD34D;';
+                badgeIcon = 'fa-circle-exclamation';
+                badgeText = `Review (${iScore})`;
+            }
+
             return `
-                <tr>
+                <tr${iStatus === 'high_risk' ? ' style="background:#FEF2F2;"' : (iStatus === 'needs_review' ? ' style="background:#FFFBEB;"' : '')}>
                     <td><strong>${idx + 1}</strong></td>
                     <td><span style="font-weight:700; color:#1E40AF;">${cleanNumericRollNo(s.roll_no) || s.roll_no || '-'}</span></td>
                     <td><span style="font-family:var(--font-code); font-size:0.82rem;">${s.prn || '-'}</span></td>
@@ -1337,7 +1394,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     <td>${marks['3a'] || ''}</td>
                     <td>${marks['3b'] || ''}</td>
                     <td class="total-col" style="font-weight:700; color:#15803D;">${displayTotal}</td>
-                    <td><span class="roster-badge-status"><i class="fa-solid fa-check"></i> ${s.status || 'Verified'}</span></td>
+                    <td><span class="roster-badge-status" style="${badgeStyle}" title="${iReasons || 'Integrity verified'}"><i class="fa-solid ${badgeIcon}"></i> ${badgeText}</span></td>
                 </tr>
             `;
         }).join('');

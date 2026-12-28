@@ -189,6 +189,7 @@ class ExtractRequest(BaseModel):
     auto_deskew: bool = False
     denoise: bool = False
     engine: str = "hybrid"  # Primary Multi-Tier Edge-Cloud Hybrid Pipeline
+    file_forensics: Optional[Dict[str, Any]] = None
 
 class ExportRequest(BaseModel):
     sections: List[Dict[str, Any]]
@@ -208,6 +209,14 @@ async def upload_file_endpoint(file: UploadFile = File(...)):
                 detail=f"File too large. Maximum allowed size is {_MAX_UPLOAD_BYTES // (1024*1024)} MB."
             )
         filename = file.filename or "file.png"
+
+        # Inspect raw uploaded bytes BEFORE re-encoding (preserves EXIF / editor signatures)
+        file_forensics = {}
+        try:
+            from backend.services.tamper_detection_service import analyze_raw_file_metadata
+            file_forensics = analyze_raw_file_metadata(contents, filename)
+        except Exception as fe_err:
+            logger.warning(f"Raw file forensic scan skipped: {fe_err}")
         
         cv2_imgs = universal_file_to_cv2_images(contents, filename)
         if not cv2_imgs:
@@ -223,7 +232,8 @@ async def upload_file_endpoint(file: UploadFile = File(...)):
             "width": w,
             "height": h,
             "image_b64": pages_b64[0],
-            "pages_b64": pages_b64
+            "pages_b64": pages_b64,
+            "file_forensics": file_forensics
         }
     except HTTPException:
         raise
@@ -464,9 +474,25 @@ def extract_sections(req: ExtractRequest):
             except Exception as meta_err:
                 logger.warning(f"Metadata extraction encountered error: {meta_err}")
 
+        # Extract optional visual forensics returned by Gemini Vision before cleaning metadata
+        visual_forensics = extracted_metadata.pop("_visual_forensics", None)
+
         # Attach metadata to sections for export referencing
         for sec in all_sections:
             sec["metadata"] = extracted_metadata
+
+        # Run multi-signal tamper / integrity risk analysis (Metadata + ELA + Arithmetic + Vision)
+        integrity_report = None
+        try:
+            from backend.services.tamper_detection_service import analyze_marksheet_integrity
+            integrity_report = analyze_marksheet_integrity(
+                cv2_img=target_imgs[0] if target_imgs else None,
+                file_metadata=req.file_forensics,
+                sections=all_sections,
+                visual_forensics=visual_forensics,
+            )
+        except Exception as int_err:
+            logger.warning(f"Integrity analysis skipped: {int_err}")
 
         return {
             "status": "success",
@@ -475,6 +501,7 @@ def extract_sections(req: ExtractRequest):
             "total_sections": len(all_sections),
             "sections": all_sections,
             "metadata": extracted_metadata,
+            "integrity": integrity_report,
             "ocr_tokens": all_ocr_tokens,
             "latency_ms": {
                 "local": round(local_total_ms, 2),
@@ -631,6 +658,7 @@ class StudentSubmissionRequest(BaseModel):
     marks_data: Dict[str, Any]
     raw_image_b64: Optional[str] = None
     is_faculty: Optional[bool] = False
+    integrity: Optional[Dict[str, Any]] = None
 
 
 @app.post("/api/classrooms")
@@ -702,7 +730,8 @@ def save_student_submission_endpoint(req: StudentSubmissionRequest):
             student_metadata=req.student_metadata,
             marks_data=req.marks_data,
             raw_image_url=None,
-            is_faculty=req.is_faculty or False
+            is_faculty=req.is_faculty or False,
+            integrity=req.integrity,
         )
         return {"status": "success", "submission": saved}
     except PermissionError as pe:

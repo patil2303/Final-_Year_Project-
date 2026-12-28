@@ -144,6 +144,15 @@ CRITICAL INSTRUCTIONS:
      * The number in the Total column represents the sum of the student's awarded marks.
    - STRICT RULE FOR TABLE ISOLATION: DO NOT include document header text or student answers written below "Please start writing from below" inside the marks table grid!
 
+3. VISUAL INTEGRITY / TAMPER CHECK (FORGERY DETECTION):
+   - Inspect the marks table (especially the "Mark Awarded" row and "Total" box) for obvious signs of digital editing, AI inpainting, or tampering:
+     * Mismatched ink color/thickness/lighting strictly around one digit or total box
+     * Blurred/smudged/smoothed patches hiding old numbers
+     * Warped/broken table borders right around a mark
+     * Artificial computer-font overlay or double-drawn digit edges
+     * Noticeable overwriting where the digit looks digitally pasted instead of pen-on-paper
+   - Only set "tampering_suspected": true if there are clear visual signs of digital editing/forgery (do NOT flag normal handwriting corrections, slight camera blur, or shadows).
+
 Return ONLY valid JSON matching this schema:
 {
   "metadata": {
@@ -154,6 +163,11 @@ Return ONLY valid JSON matching this schema:
     "division": "Division string or ''",
     "semester": "Semester string or ''",
     "subject": "Subject name or ''"
+  },
+  "visual_forensics": {
+    "tampering_suspected": false,
+    "indicators": [],
+    "notes": ""
   },
   "sections": [
     {
@@ -236,6 +250,10 @@ Return ONLY valid JSON matching this schema:
                 if metadata and "roll_no" in metadata:
                     from backend.services.submission_service import clean_roll_number
                     metadata["roll_no"] = clean_roll_number(metadata["roll_no"])
+
+                visual_forensics = parsed.get("visual_forensics")
+                if isinstance(visual_forensics, dict):
+                    metadata["_visual_forensics"] = visual_forensics
 
                 if not raw_sections and not metadata:
                     continue

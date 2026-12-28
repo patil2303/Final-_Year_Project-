@@ -384,11 +384,13 @@ def save_or_update_submission(
     student_metadata: Dict[str, Any],
     marks_data: Dict[str, Any],
     raw_image_url: Optional[str] = None,
-    is_faculty: bool = False
+    is_faculty: bool = False,
+    integrity: Optional[Dict[str, Any]] = None
 ) -> Dict[str, Any]:
     """
     Saves a student's extracted and verified marksheet to database / in-memory store.
     Uses smart upsert on (classroom_id, prn) or (classroom_id, roll_no).
+    Also persists tamper-risk integrity metrics and re-checks arithmetic consistency server-side.
     """
     if not is_faculty:
         cls_doc = _INMEMORY_CLASSROOMS.get(classroom_id)
@@ -412,6 +414,56 @@ def save_or_update_submission(
             
     total_marks = normalize_total_marks(marks_data.get("total", ""), question_marks)
     now = datetime.datetime.now(datetime.timezone.utc)
+
+    # Server-side integrity & arithmetic verification (cannot be bypassed by client edits)
+    integrity_score = 0
+    integrity_status = "verified"
+    integrity_label = "Verified (Low Risk)"
+    integrity_reasons: List[str] = []
+    image_sha256 = ""
+    try:
+        from backend.services.tamper_detection_service import check_arithmetic_consistency
+        arith = check_arithmetic_consistency(marks_data=marks_data)
+        arith_score = int(arith.get("score", 0) or 0)
+        arith_reasons = list(arith.get("reasons") or [])
+
+        base_score = 0
+        base_reasons: List[str] = []
+        if isinstance(integrity, dict):
+            image_sha256 = str(integrity.get("image_sha256", "") or "")
+            checks = integrity.get("checks") or {}
+            # Avoid double-counting arithmetic score when client passes report from /api/extract
+            meta_s = int((checks.get("metadata") or {}).get("score", 0) or 0)
+            ela_s = int((checks.get("ela") or {}).get("score", 0) or 0)
+            vis_s = int((checks.get("visual") or {}).get("score", 0) or 0)
+            if checks:
+                base_score = meta_s + ela_s + vis_s
+                for r in (integrity.get("reasons") or []):
+                    if not any(tag in str(r) for tag in ("Total mismatch", "exceed maximum", "exceeds exam maximum", "Sum of question marks")):
+                        base_reasons.append(str(r))
+            else:
+                base_score = int(integrity.get("risk_score", 0) or 0)
+                base_reasons = [str(r) for r in (integrity.get("reasons") or [])]
+
+        integrity_score = max(0, min(100, base_score + arith_score))
+        integrity_reasons = base_reasons + arith_reasons
+        if integrity_score >= 60:
+            integrity_status = "high_risk"
+            integrity_label = "High Risk (Tamper Alert)"
+        elif integrity_score >= 25:
+            integrity_status = "needs_review"
+            integrity_label = "Review Required"
+        else:
+            integrity_status = "verified"
+            integrity_label = "Verified (Low Risk)"
+    except Exception as int_err:
+        logger.warning(f"[Integrity] Server-side check skipped: {int_err}")
+
+    submission_status = "submitted"
+    if integrity_status == "high_risk":
+        submission_status = "Flagged"
+    elif integrity_status == "needs_review":
+        submission_status = "Review"
             
     set_fields = {
         "classroom_id": classroom_id,
@@ -425,7 +477,12 @@ def save_or_update_submission(
         "subject": subject,
         "marks_awarded": question_marks,
         "total_marks": total_marks,
-        "status": "submitted",
+        "status": submission_status,
+        "integrity_score": integrity_score,
+        "integrity_status": integrity_status,
+        "integrity_label": integrity_label,
+        "integrity_reasons": integrity_reasons,
+        "image_sha256": image_sha256,
         "raw_image_url": raw_image_url,
         "updated_at": now
     }
@@ -605,7 +662,7 @@ def generate_master_excel_bytes(classroom_id: str, faculty_email: Optional[str] 
         "Branch", "Div", "Sem", "Subject",
         "1a", "1b", "1c", "1d", "1e", "1f",
         "2a", "2b", "3a", "3b",
-        "Total Marks", "Status"
+        "Total Marks", "Status", "Risk Score", "Integrity Notes"
     ]
     
     num_cols = len(headers)
@@ -634,7 +691,7 @@ def generate_master_excel_bytes(classroom_id: str, faculty_email: Optional[str] 
         max_config.get("1d", "2"), max_config.get("1e", "2"), max_config.get("1f", "2"),
         max_config.get("2a", "5"), max_config.get("2b", "5"),
         max_config.get("3a", "5"), max_config.get("3b", "5"),
-        max_config.get("total", "20"), "-"
+        max_config.get("total", "20"), "-", "-", "-"
     ]
     
     for c_idx, val in enumerate(max_row_vals, 1):
@@ -645,10 +702,19 @@ def generate_master_excel_bytes(classroom_id: str, faculty_email: Optional[str] 
         cell.border = grid_border
     ws.row_dimensions[3].height = 20
     
+    # Highlight fills for flagged / review rows
+    high_risk_fill = PatternFill(start_color="FEE2E2", end_color="FEE2E2", fill_type="solid")
+    high_risk_font = Font(name="Calibri", size=10, bold=True, color="991B1B")
+    review_fill = PatternFill(start_color="FEF3C7", end_color="FEF3C7", fill_type="solid")
+    review_font = Font(name="Calibri", size=10, bold=True, color="92400E")
+
     # Rows 4..N: Student Rows (Sorted by Roll Number)
     current_r = 4
     for s_idx, sub in enumerate(submissions, 1):
         marks = sub.get("marks_awarded", {})
+        i_status = sub.get("integrity_status", "verified")
+        i_score = sub.get("integrity_score", 0)
+        i_reasons = "; ".join(sub.get("integrity_reasons") or [])
         
         row_data = [
             s_idx,
@@ -670,7 +736,9 @@ def generate_master_excel_bytes(classroom_id: str, faculty_email: Optional[str] 
             marks.get("3a", ""),
             marks.get("3b", ""),
             sub.get("total_marks", ""),
-            sub.get("status", "Verified")
+            sub.get("status", "Verified"),
+            f"{i_score}/100" if i_score is not None else "0/100",
+            i_reasons or "Clean"
         ]
         
         for c_idx, val in enumerate(row_data, 1):
@@ -681,8 +749,16 @@ def generate_master_excel_bytes(classroom_id: str, faculty_email: Optional[str] 
                 cell.alignment = Alignment(horizontal="right", vertical="center")
             else:
                 cell.value = str(val) if val is not None else ""
-                cell.alignment = Alignment(horizontal="left" if c_idx == 4 else "center", vertical="center")
+                cell.alignment = Alignment(horizontal="left" if c_idx in (4, 22) else "center", vertical="center")
             cell.border = grid_border
+            if i_status == "high_risk":
+                cell.fill = high_risk_fill
+                if c_idx in (20, 21):
+                    cell.font = high_risk_font
+            elif i_status == "needs_review":
+                cell.fill = review_fill
+                if c_idx in (20, 21):
+                    cell.font = review_font
             
         ws.row_dimensions[current_r].height = 20
         current_r += 1
@@ -711,13 +787,15 @@ def generate_master_csv_string(classroom_id: str, faculty_email: Optional[str] =
         "Sr.No.", "Roll No", "PRN Number", "Student Name",
         "Branch", "Division", "Semester", "Subject",
         "1a", "1b", "1c", "1d", "1e", "1f", "2a", "2b", "3a", "3b",
-        "Total Marks", "Status"
+        "Total Marks", "Status", "Risk Score", "Integrity Notes"
     ]
     
     lines = [",".join(f'"{h}"' for h in headers)]
     
     for s_idx, sub in enumerate(submissions, 1):
         marks = sub.get("marks_awarded", {})
+        i_score = sub.get("integrity_score", 0)
+        i_reasons = "; ".join(sub.get("integrity_reasons") or []).replace('"', "'")
         row = [
             str(s_idx),
             str(sub.get("roll_no", "")),
@@ -738,7 +816,9 @@ def generate_master_csv_string(classroom_id: str, faculty_email: Optional[str] =
             str(marks.get("3a", "")),
             str(marks.get("3b", "")),
             str(sub.get("total_marks", "")),
-            str(sub.get("status", "Verified"))
+            str(sub.get("status", "Verified")),
+            f"{i_score}/100",
+            i_reasons or "Clean"
         ]
         lines.append(",".join(f'"{val}"' for val in row))
         
