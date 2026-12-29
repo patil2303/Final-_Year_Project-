@@ -11,6 +11,29 @@ from backend.ocr_engine import clean_and_normalize_ocr_text
 
 logger = logging.getLogger(__name__)
 
+_LAST_GEMINI_ERROR: Optional[str] = None
+
+
+def get_last_gemini_error() -> Optional[str]:
+    return _LAST_GEMINI_ERROR
+
+
+def _get_gemini_key_source() -> str:
+    if os.environ.get("GEMINI_API_KEY", "").strip():
+        return "env:GEMINI_API_KEY"
+    project_root = os.path.dirname(os.path.dirname(__file__))
+    parent_root = os.path.dirname(project_root)
+    for env_path in (os.path.join(project_root, ".env"), os.path.join(parent_root, ".env"), os.path.join(os.getcwd(), ".env")):
+        if os.path.exists(env_path):
+            try:
+                with open(env_path, "r", encoding="utf-8") as f:
+                    for line in f:
+                        if line.strip().startswith("GEMINI_API_KEY=") and line.split("=", 1)[1].strip():
+                            return f"file:{os.path.basename(env_path)}"
+            except Exception:
+                pass
+    return "hardcoded_fallback"
+
 # Load GEMINI_API_KEY from environment or .env file
 def _get_gemini_api_key() -> Optional[str]:
     api_key = os.environ.get("GEMINI_API_KEY")
@@ -316,7 +339,15 @@ Return ONLY valid JSON matching this schema:
                 return (formatted_sections, metadata) if return_metadata else formatted_sections
 
         except Exception as e:
-            logger.warning(f"[Gemini Vision Engine] Model {model_name} failed: {e}")
+            global _LAST_GEMINI_ERROR
+            err_detail = str(e)
+            if hasattr(e, "read"):
+                try:
+                    err_detail += " | " + e.read().decode("utf-8", errors="replace")[:400]
+                except Exception:
+                    pass
+            _LAST_GEMINI_ERROR = f"{model_name}: {type(e).__name__}: {err_detail}"
+            logger.warning(f"[Gemini Vision Engine] Model {model_name} failed: {err_detail}")
             continue
 
     logger.error("[Gemini Vision Engine] All Vision AI model calls failed — falling back to local OCR")
