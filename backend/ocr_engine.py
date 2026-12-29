@@ -483,35 +483,36 @@ def _ocr_single_cell_crop(img: np.ndarray, box: Dict[str, int], reader: Any) -> 
     # ------------------------------------------------------------------
     # Step 1: EasyOCR pass for text headers, fractions, and multi-digits
     # ------------------------------------------------------------------
-    try:
-        clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(4, 4))
-        enhanced = clahe.apply(crop_gray)
-        padded = cv2.copyMakeBorder(enhanced, 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=255)
-        resized = cv2.resize(padded, (160, 160), interpolation=cv2.INTER_CUBIC)
+    if reader is not None:
+        try:
+            clahe = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(4, 4))
+            enhanced = clahe.apply(crop_gray)
+            padded = cv2.copyMakeBorder(enhanced, 20, 20, 20, 20, cv2.BORDER_CONSTANT, value=255)
+            resized = cv2.resize(padded, (160, 160), interpolation=cv2.INTER_CUBIC)
 
-        ocr_results = reader.readtext(
-            cv2.cvtColor(resized, cv2.COLOR_GRAY2BGR),
-            detail=1,
-            text_threshold=0.10,
-            low_text=0.10,
-            link_threshold=0.10
-        )
-        if ocr_results:
-            raw_txt = ocr_results[0][1].strip()
-            conf = ocr_results[0][2]
+            ocr_results = reader.readtext(
+                cv2.cvtColor(resized, cv2.COLOR_GRAY2BGR),
+                detail=1,
+                text_threshold=0.10,
+                low_text=0.10,
+                link_threshold=0.10
+            )
+            if ocr_results:
+                raw_txt = ocr_results[0][1].strip()
+                conf = ocr_results[0][2]
 
-            # Text / Header (contains letters like "1a", "1b", "Total", "Sign") or fraction ("11/15")
-            if re.search(r'[a-zA-Z]', raw_txt) or '/' in raw_txt:
-                print(f"[Cell OCR] Header/Text: '{raw_txt}' (conf={conf:.2f})")
-                return raw_txt
+                # Text / Header (contains letters like "1a", "1b", "Total", "Sign") or fraction ("11/15")
+                if re.search(r'[a-zA-Z]', raw_txt) or '/' in raw_txt:
+                    print(f"[Cell OCR] Header/Text: '{raw_txt}' (conf={conf:.2f})")
+                    return raw_txt
 
-            # Multi-digit numbers (e.g. "20", "100")
-            clean_digits = re.sub(r'[^0-9]', '', raw_txt)
-            if len(clean_digits) >= 2 and conf >= 0.30:
-                print(f"[Cell OCR] Multi-digit: '{raw_txt}' (conf={conf:.2f})")
-                return raw_txt
-    except Exception as e:
-        print(f"[Cell OCR] EasyOCR check error: {e}")
+                # Multi-digit numbers (e.g. "20", "100")
+                clean_digits = re.sub(r'[^0-9]', '', raw_txt)
+                if len(clean_digits) >= 2 and conf >= 0.30:
+                    print(f"[Cell OCR] Multi-digit: '{raw_txt}' (conf={conf:.2f})")
+                    return raw_txt
+        except Exception as e:
+            print(f"[Cell OCR] EasyOCR check error: {e}")
 
     # ------------------------------------------------------------------
     # Step 2: MNIST CNN classifier for single handwritten digits (0-9)
@@ -693,6 +694,9 @@ def run_ocr_on_image(img: np.ndarray) -> List[Dict[str, Any]]:
             print(f"[OCR Engine] Grid processing failed ({grid_err}) — falling back to freeform OCR")
 
     # Step 2: Freeform Image Fallback (No Grid Boxes Found)
+    if reader is None:
+        print("[OCR Engine] Local EasyOCR reader is unavailable on this environment (cloud serverless).")
+        return []
     print("[OCR Engine] No grid boxes detected -> running standard document OCR...")
     results = reader.readtext(
         img,

@@ -547,6 +547,8 @@ class HeaderExtractionService:
         try:
             from backend.ocr_engine import get_ocr_reader
             reader = get_ocr_reader()
+            if reader is None:
+                return {"student_name": "", "prn": "", "roll_no": "", "branch": "", "division": "", "semester": "", "subject": ""}
             h, w = cv_img.shape[:2]
             header_crop = cv_img[0:int(h * 0.4), 0:w]
             
