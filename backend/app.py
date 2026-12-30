@@ -99,36 +99,29 @@ def health_check():
 
 @app.get("/api/debug/gemini")
 def debug_gemini_status():
-    """Diagnostic endpoint to check Gemini API key source and live connectivity without exposing the key."""
-    import urllib.request, json as _json
-    from backend.gemini_vision_engine import _get_gemini_api_key, _get_gemini_key_source, _PREFERRED_VISION_MODELS, get_last_gemini_error
-    key = _get_gemini_api_key()
-    source = _get_gemini_key_source()
-    result = {
-        "key_configured": bool(key),
-        "key_source": source,
-        "key_prefix": (key[:8] + "..." + key[-4:]) if key and len(key) > 12 else None,
-        "preferred_models": _PREFERRED_VISION_MODELS,
-        "last_gemini_error": get_last_gemini_error(),
-        "model_checks": {}
+    """Diagnostic endpoint to check Gemini, OpenRouter, and NVIDIA API key configuration and last failover status."""
+    from backend.gemini_vision_engine import (
+        _get_gemini_api_key, _get_openrouter_api_key, _get_nvidia_api_key,
+        _get_key_source, _PREFERRED_VISION_MODELS, _OPENROUTER_VISION_MODELS, _NVIDIA_VISION_MODELS,
+        get_last_gemini_error, get_last_provider_used, get_provider_errors
+    )
+    def _mask(k):
+        return (k[:8] + "..." + k[-4:]) if k and len(k) > 12 else None
+
+    g_key = _get_gemini_api_key()
+    o_key = _get_openrouter_api_key()
+    n_key = _get_nvidia_api_key()
+    return {
+        "fallback_order": ["gemini", "openrouter", "nvidia"],
+        "last_provider_used": get_last_provider_used(),
+        "last_error": get_last_gemini_error(),
+        "provider_errors": get_provider_errors(),
+        "providers": {
+            "gemini": {"configured": bool(g_key), "source": _get_key_source("GEMINI_API_KEY"), "key_preview": _mask(g_key), "models": _PREFERRED_VISION_MODELS},
+            "openrouter": {"configured": bool(o_key), "source": _get_key_source("OPENROUTER_API_KEY"), "key_preview": _mask(o_key), "models": _OPENROUTER_VISION_MODELS},
+            "nvidia": {"configured": bool(n_key), "source": _get_key_source("NVIDIA_API_KEY"), "key_preview": _mask(n_key), "models": _NVIDIA_VISION_MODELS},
+        }
     }
-    if key:
-        for m in _PREFERRED_VISION_MODELS:
-            url = f"https://generativelanguage.googleapis.com/v1beta/{m}:generateContent?key={key}"
-            payload = _json.dumps({"contents": [{"parts": [{"text": "OK"}]}], "generationConfig": {"thinkingConfig": {"thinkingBudget": 0}}}).encode("utf-8")
-            try:
-                req = urllib.request.Request(url, data=payload, headers={"Content-Type": "application/json"})
-                with urllib.request.urlopen(req, timeout=10) as resp:
-                    result["model_checks"][m] = f"OK ({resp.status})"
-            except Exception as e:
-                body = ""
-                if hasattr(e, "read"):
-                    try:
-                        body = e.read().decode("utf-8", errors="replace")[:350]
-                    except Exception:
-                        pass
-                result["model_checks"][m] = f"FAIL: {type(e).__name__}: {e} | {body}"
-    return result
 
 
 @app.get("/api/debug/mongo")
